@@ -71,6 +71,9 @@ class AddEvalsetCallback(TaskCallback):
         # features file covers the full train+valid+test index
         project_manager.data.load_dataset(eval_dataset)
         project_manager._refresh_features_after_evalset(eval_dataset, user_name)
+        # the near-duplicate scan does not cover the new set: scan again
+        if project_manager.imagemodels is not None:
+            project_manager.imagemodels.clear_deduplication()
 
     # the frontend matches the error on "add_evalset_<dataset>" (old in-process message)
     @classmethod

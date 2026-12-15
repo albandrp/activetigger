@@ -7,9 +7,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Tuple, cast
 
+import numpy as np
 import pandas as pd
 from fastapi.responses import FileResponse
 from pandas import DataFrame
+from task_manager.tasks.compute_deduplication import (
+    DEDUPLICATION_FILE,
+    PARAMS_FILE,
+    RUN_TMP_DIR,
+    ComputeDeduplicationTaskInput,
+)
+from task_manager.tasks.compute_deduplication_task import ComputeDeduplicationTask
 from task_manager.tasks.predict_image_task import (
     PredictImageTask,
     PredictImageTaskInputs,
@@ -19,6 +27,9 @@ from task_manager.tasks.train_image_task import TrainImageTask, TrainImageTaskIn
 import activetigger.functions as functions
 from activetigger.config import config
 from activetigger.datamodels import (
+    DeduplicationGroupModel,
+    DeduplicationMemberModel,
+    DeduplicationStateModel,
     ImageModelsProjectStateModel,
     LMComputingOutModel,
     LMParametersModel,
@@ -27,6 +38,7 @@ from activetigger.datamodels import (
     ModelScoresModel,
     StaticFileModel,
     TaskComputing,
+    TrainingState,
 )
 from activetigger.db.languagemodels import ModelsService
 from activetigger.db.manager import DatabaseManager
@@ -62,6 +74,7 @@ class ImageModels:
         task_registry: TaskRegistry,
         db_manager: DatabaseManager,
         list_models: str | None = None,
+        path_models: Path | None = None,
     ) -> None:
         self.params_default = LMParametersModel(
             batchsize=16,
@@ -77,7 +90,13 @@ class ImageModels:
         self.project_slug = project_slug
         self.task_registry = task_registry
         self.models_service = db_manager.language_models_service
+        self.projects_service = db_manager.projects_service
         self.path: Path = Path(path).joinpath("image").absolute()
+        # near-duplicate scan of the project (SSCD weights go in the shared models folder)
+        self.path_data = Path(path)
+        self.path_models = Path(path_models) if path_models is not None else self.path
+        self.path_deduplication = self.path.joinpath("deduplication")
+        self._deduplication_cache: tuple[float, pd.DataFrame] | None = None
         self.cache_predictions = {}
         self._loss_cache: dict[str, Tuple[float, dict | None]] = {}
         self._loss_cache_interval: float = 5
@@ -520,4 +539,227 @@ class ImageModels:
             available=self.available(),
             training=self.training(),
             base_parameters=self.params_default,
+            deduplication=self.deduplication_state(),
         )
+
+    # ------------------------------------------------------------------
+    # Deduplication: near-duplicate images across train and test/valid
+    #
+    # The database (models table, kind="deduplication") is the source of
+    # truth: a row is inserted only once a scan has completed. The SSCD
+    # similarity matrix stays on disk in deduplication.parquet. There is one
+    # scan per project; each scheme groups the images at its own threshold,
+    # stored with its lock in the scheme params (so renaming or duplicating a
+    # scheme keeps them, deleting it removes them).
+    # ------------------------------------------------------------------
+
+    DEDUPLICATION_NAME = "_deduplication"
+    DEDUPLICATION_KIND = "deduplication"
+    # groups larger than this only get the similarities to their first member
+    MAX_GROUP_FOR_FULL_SIMILARITIES = 200
+
+    def start_compute_deduplication(self, user: str) -> str:
+        """
+        Scan the project: SSCD embedding of every image and similarity matrix
+        """
+        if len(self.deduplication_training()) > 0:
+            raise ValueError("A deduplication scan is already running.")
+        inputs = ComputeDeduplicationTaskInput(
+            user=user,
+            project_slug=self.project_slug,
+            path_deduplication=self.path_deduplication,
+            path_data=self.path_data,
+            path_models=self.path_models,
+        )
+        return self.task_registry.start_task(ComputeDeduplicationTask.name, inputs)
+
+    def add_deduplication(
+        self, computing_task: TaskComputing[ComputeDeduplicationTaskInput]
+    ) -> None:
+        """
+        Register a completed scan in the database (called once the task has
+        completed). The params.json written by the task becomes the row's
+        parameters.
+        """
+        try:
+            with open(self.path_deduplication.joinpath(PARAMS_FILE)) as f:
+                params = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            params = {}
+        if self.models_service.model_exists(self.project_slug, self.DEDUPLICATION_NAME):
+            self.models_service.delete_model(self.project_slug, self.DEDUPLICATION_NAME)
+        self.models_service.add_model(
+            kind=self.DEDUPLICATION_KIND,
+            project=self.project_slug,
+            name=self.DEDUPLICATION_NAME,
+            user=computing_task.user,
+            status="trained",
+            scheme=None,
+            params=params,
+            path=str(self.path_deduplication),
+        )
+        self._deduplication_cache = None
+
+    def deduplication_training(self) -> dict[str, TrainingState]:
+        """
+        Scan in progress
+        """
+        return {
+            e.user: TrainingState(
+                {
+                    "name": self.DEDUPLICATION_NAME,
+                    "status": "training",
+                    "progress": self.task_registry.task_progress(e.id),
+                }
+            )
+            for e in self.task_registry.project_computing_tasks(
+                self.project_slug, kinds=[ComputeDeduplicationTask.name]
+            )
+        }
+
+    def deduplication_available(self) -> bool:
+        """
+        A completed scan exists
+        """
+        return (
+            self.models_service.model_exists(self.project_slug, self.DEDUPLICATION_NAME)
+            and self.path_deduplication.joinpath(DEDUPLICATION_FILE).exists()
+        )
+
+    def deduplication_state(self) -> DeduplicationStateModel:
+        return DeduplicationStateModel(
+            available=self.deduplication_available(),
+            training=self.deduplication_training(),
+        )
+
+    def clear_deduplication(self) -> None:
+        """
+        Delete the scan (the datasets changed): the project has to be scanned
+        again. Schemes already deduplicated keep their label
+        exclude_for_deduplication.
+        """
+        if self.models_service.model_exists(self.project_slug, self.DEDUPLICATION_NAME):
+            self.models_service.delete_model(self.project_slug, self.DEDUPLICATION_NAME)
+        for name in [DEDUPLICATION_FILE, PARAMS_FILE]:
+            self.path_deduplication.joinpath(name).unlink(missing_ok=True)
+        self._deduplication_cache = None
+
+    def clean_failed_deduplication(self, task_id: str) -> None:
+        """
+        A scan killed before its own cleanup must not leave its run directory,
+        but a run this task did not create must be kept
+        """
+        path_run = self.path_deduplication.joinpath(RUN_TMP_DIR)
+        owner = path_run.joinpath(".task_id")
+        if owner.exists() and owner.read_text().strip() == task_id:
+            shutil.rmtree(path_run)
+
+    def get_scheme_deduplication(self, scheme: str) -> dict[str, Any]:
+        """
+        Threshold of a scheme ({} if never grouped)
+        """
+        params = self.projects_service.get_scheme_params(self.project_slug, scheme)
+        return dict(params.get("deduplication") or {})
+
+    def set_scheme_deduplication(self, scheme: str, threshold: float) -> None:
+        self.projects_service.update_scheme_params(
+            self.project_slug, scheme, "deduplication", {"threshold": threshold}
+        )
+
+    def _load_deduplication_matrix(self) -> pd.DataFrame:
+        """
+        Similarity matrix of the scan, cached until the file changes
+        """
+        path = self.path_deduplication.joinpath(DEDUPLICATION_FILE)
+        if not self.deduplication_available():
+            raise NotFoundError("The project has not been scanned for duplicates.")
+        mtime = path.stat().st_mtime
+        if self._deduplication_cache is None or self._deduplication_cache[0] != mtime:
+            self._deduplication_cache = (mtime, pd.read_parquet(path))
+        return self._deduplication_cache[1]
+
+    def get_deduplication_groups(
+        self, threshold: float
+    ) -> tuple[list[DeduplicationGroupModel], dict[str, int]]:
+        """
+        Groups of near-duplicate images at a threshold, from the stored
+        similarity matrix (no SSCD run).
+        - every (train, test/valid) pair with similarity >= threshold is an edge
+        - groups are the connected components, so chains A~B~C end up together
+        Returns the groups (by decreasing max similarity) and the number of
+        images per dataset.
+        """
+        matrix = self._load_deduplication_matrix()
+        return deduplication_groups(matrix, threshold, self.MAX_GROUP_FOR_FULL_SIMILARITIES)
+
+
+DATASET_ORDER = {"train": 0, "valid": 1, "test": 2}
+
+
+def deduplication_groups(
+    matrix: pd.DataFrame, threshold: float, max_group_full: int = 200
+) -> tuple[list[DeduplicationGroupModel], dict[str, int]]:
+    """
+    Connected components of the graph of (train, test/valid) pairs whose
+    similarity is >= threshold. `matrix` rows are indexed by
+    (id_internal, dataset) and its columns by id_internal, in the same order.
+    """
+    ids = [str(i) for i in matrix.index.get_level_values("id_internal")]
+    datasets = [str(d) for d in matrix.index.get_level_values("dataset")]
+    n_images: dict[str, int] = {}
+    for d in datasets:
+        n_images[d] = n_images.get(d, 0) + 1
+    sims = matrix.to_numpy(dtype=np.float32)
+    is_train = np.array([d == "train" for d in datasets], dtype=bool)
+    train_pos = np.flatnonzero(is_train)
+    eval_pos = np.flatnonzero(~is_train)
+    if len(train_pos) == 0 or len(eval_pos) == 0:
+        return [], n_images
+
+    # edges train <-> test/valid
+    rows, cols = np.nonzero(sims[np.ix_(train_pos, eval_pos)] >= threshold)
+    edges = list(zip(train_pos[rows].tolist(), eval_pos[cols].tolist()))
+
+    parent: dict[int, int] = {}
+
+    def find(x: int) -> int:
+        parent.setdefault(x, x)
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for a, b in edges:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[max(ra, rb)] = min(ra, rb)
+
+    components: dict[int, list[int]] = {}
+    for node in parent:
+        components.setdefault(find(node), []).append(node)
+    max_sim: dict[int, float] = {}
+    for a, b in edges:
+        root = find(a)
+        max_sim[root] = max(max_sim.get(root, -1.0), float(sims[a, b]))
+
+    raw = []
+    for root, nodes in components.items():
+        nodes = sorted(nodes, key=lambda n: (DATASET_ORDER.get(datasets[n], 9), ids[n]))
+        ref = nodes if len(nodes) <= max_group_full else nodes[:1]
+        group_sims = np.round(sims[np.ix_(ref, nodes)].astype(float), 3).tolist()
+        raw.append((round(max_sim[root], 3), nodes, group_sims))
+    raw.sort(key=lambda g: (-g[0], ids[g[1][0]]))
+
+    groups = [
+        DeduplicationGroupModel(
+            group_id=group_id,
+            members=[
+                DeduplicationMemberModel(id=ids[n], dataset=datasets[n])  # ty: ignore[invalid-argument-type]
+                for n in nodes
+            ],
+            max_similarity=similarity,
+            similarities=group_sims,
+        )
+        for group_id, (similarity, nodes, group_sims) in enumerate(raw)
+    ]
+    return groups, n_images

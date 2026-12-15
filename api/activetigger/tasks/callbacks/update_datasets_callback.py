@@ -50,6 +50,9 @@ class UpdateDatasetsCallback(TaskCallback):
             return
         # reload the data in memory
         project_manager.data.load_dataset("all")
+        # the train images changed: the near-duplicate scan is invalid
+        if project_manager.imagemodels is not None:
+            project_manager.imagemodels.clear_deduplication()
         # reset the features file and load the dataset again
         if task_result["reset_features"]:
             project_manager.features.reset_features_file()

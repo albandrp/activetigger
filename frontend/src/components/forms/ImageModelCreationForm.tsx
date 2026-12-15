@@ -6,7 +6,7 @@ import { Tooltip } from 'react-tooltip';
 import { useTrainImageModel } from '../../core/api';
 import { useNotifications } from '../../core/notifications';
 import { getRandomName } from '../../core/utils';
-import { newImageModel, ProjectStateModel } from '../../types';
+import { DEDUPLICATION_LABEL, newImageModel, ProjectStateModel } from '../../types';
 
 interface ImageModelCreationFormProps {
   projectSlug: string | null;
@@ -76,7 +76,8 @@ export const ImageModelCreationForm: FC<ImageModelCreationFormProps> = ({
       gpu: true,
       adapt: false,
     },
-    exclude_labels: [],
+    // images excluded by the deduplication are ignored by default
+    exclude_labels: availableLabels.includes(DEDUPLICATION_LABEL) ? [DEDUPLICATION_LABEL] : [],
     fp16: true,
   });
 
@@ -286,15 +287,16 @@ export const ImageModelCreationForm: FC<ImageModelCreationFormProps> = ({
             <HiOutlineQuestionMarkCircle />
           </a>
           <Tooltip anchorSelect=".ignore-image" place="top">
-            Images with these labels are skipped during training.
+            Images with these labels are skipped during training and evaluation.
           </Tooltip>
         </label>
         <Controller
           name="exclude_labels"
           control={control}
-          render={({ field: { onChange } }) => (
+          render={({ field: { onChange, value } }) => (
             <Select
               options={existingLabels}
+              value={existingLabels.filter((o) => (value || []).includes(o.label))}
               isMulti
               onChange={(selectedOptions) => {
                 onChange(selectedOptions ? selectedOptions.map((option) => option.label) : []);

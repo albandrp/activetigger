@@ -203,6 +203,33 @@ class ProjectsService:
             result_scheme.params = params
             result_scheme.time_modified = datetime.datetime.now(timezone.utc)
 
+    def get_scheme_params(self, project_slug: str, name: str) -> dict[str, Any]:
+        """
+        Get the params of a scheme
+        """
+        with self.Session() as session:
+            scheme = session.scalars(
+                select(Schemes).filter_by(project_slug=project_slug, name=name)
+            ).first()
+            if scheme is None:
+                raise DBException("Scheme not found")
+            return dict(scheme.params)
+
+    def update_scheme_params(self, project_slug: str, name: str, key: str, value: Any) -> None:
+        """
+        Set one entry of the params of a scheme
+        """
+        with self.Session.begin() as session:
+            scheme = session.scalars(
+                select(Schemes).filter_by(project_slug=project_slug, name=name)
+            ).first()
+            if scheme is None:
+                raise DBException("Scheme not found")
+            params = scheme.params.copy()
+            params[key] = value
+            scheme.params = params
+            scheme.time_modified = datetime.datetime.now(timezone.utc)
+
     def get_scheme_codebook(self, project_slug: str, name: str) -> Codebook:
         with self.Session() as session:
             scheme = session.scalars(

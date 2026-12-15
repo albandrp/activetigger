@@ -3305,6 +3305,104 @@ export function useRestartQueue() {
 }
 
 /**
+ * Launch the near-duplicate scan of an image project
+ */
+export function useComputeDeduplication(projectSlug: string | null) {
+  const { notify } = useNotifications();
+  const computeDeduplication = useCallback(
+    async (scheme?: string, threshold?: number) => {
+      if (projectSlug) {
+        const res = await api.POST('/models/image/deduplication/compute', {
+          params: {
+            query: { project_slug: projectSlug, scheme: scheme, threshold: threshold },
+          },
+        });
+        if (!res.error) notify({ type: 'warning', message: 'Starting the duplicate scan.' });
+        return res.data;
+      }
+      return null;
+    },
+    [projectSlug, notify],
+  );
+
+  return { computeDeduplication };
+}
+
+/**
+ * Get the deduplication of a scheme (threshold, done or not, excluded images, groups)
+ */
+export function useGetDeduplication(projectSlug: string | null, scheme: string | null) {
+  const [fetchTrigger, setFetchTrigger] = useState<boolean>(false);
+
+  const getDeduplication = useAsyncMemo(async () => {
+    if (projectSlug && scheme) {
+      const res = await api.GET('/models/image/deduplication', {
+        params: {
+          query: { project_slug: projectSlug, scheme: scheme },
+        },
+      });
+      return res.data;
+    }
+    return null;
+  }, [fetchTrigger, projectSlug, scheme]);
+
+  const reFetch = useCallback(() => setFetchTrigger((f) => !f), []);
+
+  const data = getAsyncMemoData(getDeduplication);
+
+  return { deduplication: data, reFetchDeduplication: reFetch };
+}
+
+/**
+ * Group the images of a scheme at a similarity threshold
+ */
+export function useSetDeduplicationThreshold(projectSlug: string | null, scheme: string | null) {
+  const setDeduplicationThreshold = useCallback(
+    async (threshold: number) => {
+      if (projectSlug && scheme) {
+        const res = await api.POST('/models/image/deduplication/threshold', {
+          params: {
+            query: { project_slug: projectSlug, scheme: scheme, threshold: threshold },
+          },
+        });
+        return !res.error;
+      }
+      return false;
+    },
+    [projectSlug, scheme],
+  );
+  return { setDeduplicationThreshold };
+}
+
+/**
+ * Validate the deduplication of a scheme (one-shot): label the images exclude_for_deduplication
+ */
+export function useValidateDeduplication(projectSlug: string | null, scheme: string | null) {
+  const { notify } = useNotifications();
+  const validateDeduplication = useCallback(
+    async (elementIds: string[]) => {
+      if (projectSlug && scheme) {
+        const res = await api.POST('/models/image/deduplication/validate', {
+          params: {
+            query: { project_slug: projectSlug, scheme: scheme },
+          },
+          body: { element_ids: elementIds },
+        });
+        if (!res.error)
+          notify({
+            type: 'success',
+            message: `${res.data.length} image${res.data.length !== 1 ? 's' : ''} excluded.`,
+          });
+        return res.data;
+      }
+      return null;
+    },
+    [projectSlug, scheme, notify],
+  );
+  return { validateDeduplication };
+}
+
+/**
  * Launch a Bertopic
  */
 export function useComputeBertopic(projectSlug: string | null) {

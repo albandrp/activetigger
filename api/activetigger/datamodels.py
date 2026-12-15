@@ -1204,6 +1204,7 @@ class ImageModelsProjectStateModel(BaseModel):
     available: dict[str, dict[str, LMStatusModel]]
     training: dict[str, LMComputingOutModel]
     base_parameters: LMParametersModel
+    deduplication: "DeduplicationStateModel | None" = None
 
 
 class NerModelsProjectStateModel(BaseModel):
@@ -1314,6 +1315,57 @@ class BertopicProjectStateModel(BaseModel):
     available: dict[str, BERTopicDescriptionModel]
     training: dict[str, TrainingState]
     bindable_features: list[str]
+
+
+class DeduplicationStateModel(BaseModel):
+    """
+    Near-duplicate scan of an image project (one per project, shared by schemes)
+    """
+
+    available: bool
+    training: dict[str, TrainingState]
+
+
+class DeduplicationMemberModel(BaseModel):
+    id: str
+    dataset: Literal["train", "valid", "test"]
+
+
+class DeduplicationGroupModel(BaseModel):
+    """
+    Near-duplicate images across the train set and the test/valid sets.
+    Members are sorted train first; similarities[i][j] is the SSCD
+    similarity between members i and j.
+    """
+
+    group_id: int
+    members: list[DeduplicationMemberModel]
+    max_similarity: float
+    similarities: list[list[float]]
+
+
+class DeduplicationGroupsModel(BaseModel):
+    """
+    Deduplication of a scheme: groups at the scheme threshold (none if the
+    scheme was never grouped) and the images labelled exclude_for_deduplication.
+    locked: the scheme is deduplicated (the label exclude_for_deduplication
+    exists); delete the label to deduplicate again.
+    """
+
+    scheme: str
+    threshold: float | None
+    locked: bool
+    excluded: list[str]
+    n_images: dict[str, int]
+    groups: list[DeduplicationGroupModel]
+
+
+class DeduplicationValidateModel(BaseModel):
+    """
+    Images to label exclude_for_deduplication in a scheme
+    """
+
+    element_ids: list[str]
 
 
 class GenerationsProjectStateModel(BaseModel):
@@ -1764,3 +1816,7 @@ class PrepareStatusModel(BaseModel):
     error: str | None = None
     n_rows: int | None = None
     preview: list[dict] | None = None
+
+
+# resolve the forward reference to DeduplicationStateModel
+ImageModelsProjectStateModel.model_rebuild()

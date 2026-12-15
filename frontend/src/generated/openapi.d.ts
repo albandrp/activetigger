@@ -1818,6 +1818,93 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/models/image/deduplication/compute': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Compute Image Deduplication
+     * @description Scan an image project for near-duplicates between the train set and the
+     *     test/valid sets (SSCD similarity matrix, computed once for the project).
+     *     With a scheme and a threshold, the scheme is grouped at that threshold
+     *     once the scan is done.
+     */
+    post: operations['compute_image_deduplication_models_image_deduplication_compute_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/models/image/deduplication': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Image Deduplication
+     * @description Deduplication of a scheme: threshold, done or not, excluded images and the
+     *     groups of near-duplicate images at the scheme threshold.
+     */
+    get: operations['get_image_deduplication_models_image_deduplication_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/models/image/deduplication/threshold': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Set Image Deduplication Threshold
+     * @description Group the images of a scheme at a similarity threshold (instant, from
+     *     the stored scan). Refused once the scheme is deduplicated.
+     */
+    post: operations['set_image_deduplication_threshold_models_image_deduplication_threshold_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/models/image/deduplication/validate': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Validate Image Deduplication
+     * @description Validate the deduplication of a scheme (one-shot): create the label
+     *     exclude_for_deduplication and annotate the images with it. Returns the
+     *     excluded ids.
+     */
+    post: operations['validate_image_deduplication_models_image_deduplication_validate_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/generate/credentials': {
     parameters: {
       query?: never;
@@ -3325,6 +3412,75 @@ export interface components {
       /** N Rows */
       n_rows: number;
     };
+    /**
+     * DeduplicationGroupModel
+     * @description Near-duplicate images across the train set and the test/valid sets.
+     *     Members are sorted train first; similarities[i][j] is the SSCD
+     *     similarity between members i and j.
+     */
+    DeduplicationGroupModel: {
+      /** Group Id */
+      group_id: number;
+      /** Members */
+      members: components['schemas']['DeduplicationMemberModel'][];
+      /** Max Similarity */
+      max_similarity: number;
+      /** Similarities */
+      similarities: number[][];
+    };
+    /**
+     * DeduplicationGroupsModel
+     * @description Deduplication of a scheme: groups at the scheme threshold (none if the
+     *     scheme was never grouped) and the images labelled exclude_for_deduplication.
+     *     locked: the scheme is deduplicated (the label exclude_for_deduplication
+     *     exists); delete the label to deduplicate again.
+     */
+    DeduplicationGroupsModel: {
+      /** Scheme */
+      scheme: string;
+      /** Threshold */
+      threshold: number | null;
+      /** Locked */
+      locked: boolean;
+      /** Excluded */
+      excluded: string[];
+      /** N Images */
+      n_images: {
+        [key: string]: number | undefined;
+      };
+      /** Groups */
+      groups: components['schemas']['DeduplicationGroupModel'][];
+    };
+    /** DeduplicationMemberModel */
+    DeduplicationMemberModel: {
+      /** Id */
+      id: string;
+      /**
+       * Dataset
+       * @enum {string}
+       */
+      dataset: 'train' | 'valid' | 'test';
+    };
+    /**
+     * DeduplicationStateModel
+     * @description Near-duplicate scan of an image project (one per project, shared by schemes)
+     */
+    DeduplicationStateModel: {
+      /** Available */
+      available: boolean;
+      /** Training */
+      training: {
+        [key: string]: components['schemas']['TrainingState'] | undefined;
+      };
+    };
+    /**
+     * DeduplicationValidateModel
+     * @description Images to label exclude_for_deduplication in a scheme
+     */
+    DeduplicationValidateModel: {
+      /** Element Ids */
+      element_ids: string[];
+    };
     /** DistributionModel */
     DistributionModel: {
       summary: components['schemas']['DistributionSummaryModel'];
@@ -3485,6 +3641,7 @@ export interface components {
         | 'extend_features'
         | 'compute_bert_embeddings'
         | 'compute_bertopic'
+        | 'compute_deduplication'
         | 'add_evalset'
         | 'compute_clip_imagexp'
         | 'compute_dfm'
@@ -3895,6 +4052,7 @@ export interface components {
         [key: string]: components['schemas']['LMComputingOutModel'] | undefined;
       };
       base_parameters: components['schemas']['LMParametersModel'];
+      deduplication?: components['schemas']['DeduplicationStateModel'] | null;
     };
     /** LMComputingOutModel */
     LMComputingOutModel: {
@@ -5344,6 +5502,7 @@ export interface components {
         | 'extend_features'
         | 'compute_bert_embeddings'
         | 'compute_bertopic'
+        | 'compute_deduplication'
         | 'add_evalset'
         | 'compute_clip_imagexp'
         | 'compute_dfm'
@@ -5442,6 +5601,7 @@ export interface components {
         | 'extend_features'
         | 'compute_bert_embeddings'
         | 'compute_bertopic'
+        | 'compute_deduplication'
         | 'add_evalset'
         | 'compute_clip_imagexp'
         | 'compute_dfm'
@@ -13392,6 +13552,356 @@ export interface operations {
       };
     };
   };
+  compute_image_deduplication_models_image_deduplication_compute_post: {
+    parameters: {
+      query: {
+        scheme?: string | null;
+        threshold?: number | null;
+        project_slug: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': string;
+        };
+      };
+      /** @description Invalid request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorDetailModel'];
+        };
+      };
+      /** @description Not authenticated */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorDetailModel'];
+        };
+      };
+      /** @description Not enough rights */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorDetailModel'];
+        };
+      };
+      /** @description Resource not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorDetailModel'];
+        };
+      };
+      /** @description Resource already exists */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorDetailModel'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+      /** @description Internal server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorDetailModel'];
+        };
+      };
+    };
+  };
+  get_image_deduplication_models_image_deduplication_get: {
+    parameters: {
+      query: {
+        scheme: string;
+        project_slug: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['DeduplicationGroupsModel'];
+        };
+      };
+      /** @description Invalid request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorDetailModel'];
+        };
+      };
+      /** @description Not authenticated */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorDetailModel'];
+        };
+      };
+      /** @description Not enough rights */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorDetailModel'];
+        };
+      };
+      /** @description Resource not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorDetailModel'];
+        };
+      };
+      /** @description Resource already exists */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorDetailModel'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+      /** @description Internal server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorDetailModel'];
+        };
+      };
+    };
+  };
+  set_image_deduplication_threshold_models_image_deduplication_threshold_post: {
+    parameters: {
+      query: {
+        scheme: string;
+        threshold: number;
+        project_slug: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': unknown;
+        };
+      };
+      /** @description Invalid request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorDetailModel'];
+        };
+      };
+      /** @description Not authenticated */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorDetailModel'];
+        };
+      };
+      /** @description Not enough rights */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorDetailModel'];
+        };
+      };
+      /** @description Resource not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorDetailModel'];
+        };
+      };
+      /** @description Resource already exists */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorDetailModel'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+      /** @description Internal server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorDetailModel'];
+        };
+      };
+    };
+  };
+  validate_image_deduplication_models_image_deduplication_validate_post: {
+    parameters: {
+      query: {
+        scheme: string;
+        project_slug: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['DeduplicationValidateModel'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': string[];
+        };
+      };
+      /** @description Invalid request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorDetailModel'];
+        };
+      };
+      /** @description Not authenticated */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorDetailModel'];
+        };
+      };
+      /** @description Not enough rights */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorDetailModel'];
+        };
+      };
+      /** @description Resource not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorDetailModel'];
+        };
+      };
+      /** @description Resource already exists */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorDetailModel'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+      /** @description Internal server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorDetailModel'];
+        };
+      };
+    };
+  };
   list_credentials_generate_credentials_get: {
     parameters: {
       query?: never;
@@ -17418,6 +17928,7 @@ export interface operations {
               | 'extend_features'
               | 'compute_bert_embeddings'
               | 'compute_bertopic'
+              | 'compute_deduplication'
               | 'add_evalset'
               | 'compute_clip_imagexp'
               | 'compute_dfm'

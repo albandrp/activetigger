@@ -28,6 +28,8 @@ from activetigger.data import Data
 from activetigger.datamodels import (
     ActiveModel,
     BertModelModel,
+    DeduplicationGroupModel,
+    DeduplicationGroupsModel,
     ElementInModel,
     ElementOutModel,
     EvalSetDataModel,
@@ -308,6 +310,7 @@ class Project:
                 self.task_registry,
                 self.db_manager,
                 config.resolve_file(config.file_image_models),
+                path_models=self.path_models,
             )
         # NER fine-tuning is text-only (span schemes don't exist on image
         # projects). Always instantiated for text projects so the state /
@@ -403,7 +406,119 @@ class Project:
         )
         # add reload
         self.data.load_dataset("all")
+        # the near-duplicate scan covered the dropped set: scan again
+        if self.imagemodels is not None:
+            self.imagemodels.clear_deduplication()
         return self._start_shrink_features_after_evalset_drop_task(dataset)
+
+    # ------------------------------------------------------------------
+    # Deduplication (image projects): the scan and the groups are handled
+    # by ImageModels, the exclusions are annotations of the scheme
+    # ------------------------------------------------------------------
+
+    EXCLUDED_LABEL = "exclude_for_deduplication"
+
+    def _deduplication_imagemodels(self, scheme: str) -> ImageModels:
+        if self.imagemodels is None:
+            raise InvalidInputError("Deduplication is only available for image projects")
+        available = self.schemes.available()
+        if scheme not in available:
+            raise NotFoundError("Scheme doesn't exist")
+        if available[scheme].kind not in ("multiclass", "multilabel"):
+            raise InvalidInputError("Deduplication needs a multiclass or multilabel scheme")
+        return self.imagemodels
+
+    def excluded_ids(self, scheme: str) -> set[str]:
+        """
+        Elements labelled exclude_for_deduplication in the scheme
+        """
+        if not self.schemes.exists_label(scheme, self.EXCLUDED_LABEL):
+            return set()
+        labels = self.schemes.get_scheme_data(scheme)["labels"].dropna()
+        excluded = labels.astype(str).str.split("|").apply(lambda x: self.EXCLUDED_LABEL in x)
+        return set(labels.index[excluded].astype(str))
+
+    def get_deduplication(self, scheme: str) -> DeduplicationGroupsModel:
+        """
+        Deduplication of a scheme: its threshold, the images already excluded
+        and the groups at its threshold (once the project is scanned).
+        The deduplication is one-shot: it is done (locked) as long as the label
+        exclude_for_deduplication exists in the scheme; deleting the label
+        allows a new deduplication.
+        """
+        imagemodels = self._deduplication_imagemodels(scheme)
+        params = imagemodels.get_scheme_deduplication(scheme)
+        threshold = params.get("threshold")
+        excluded = self.excluded_ids(scheme)
+        groups: list[DeduplicationGroupModel] = []
+        n_images: dict[str, int] = {}
+        if threshold is not None and imagemodels.deduplication_available():
+            groups, n_images = imagemodels.get_deduplication_groups(threshold)
+        return DeduplicationGroupsModel(
+            scheme=scheme,
+            threshold=threshold,
+            locked=self.schemes.exists_label(scheme, self.EXCLUDED_LABEL),
+            excluded=sorted(excluded),
+            n_images=n_images,
+            groups=groups,
+        )
+
+    def set_deduplication_threshold(
+        self, scheme: str, threshold: float, require_scan: bool = True
+    ) -> None:
+        """
+        Group the images of a scheme at a threshold (refused once the scheme
+        is deduplicated)
+        """
+        imagemodels = self._deduplication_imagemodels(scheme)
+        if require_scan and not imagemodels.deduplication_available():
+            raise InvalidInputError("Scan the project for duplicates first")
+        if self.get_deduplication(scheme).locked:
+            raise InvalidInputError(
+                f"This scheme is already deduplicated: delete the label {self.EXCLUDED_LABEL} first"
+            )
+        imagemodels.set_scheme_deduplication(scheme, threshold)
+
+    def validate_deduplication(
+        self, scheme: str, element_ids: list[str], username: str
+    ) -> list[str]:
+        """
+        Create the label exclude_for_deduplication in the scheme and annotate
+        the images with it (a new annotation, in this scheme only). One-shot:
+        refused if the label already exists. Returns the excluded ids.
+        """
+        imagemodels = self._deduplication_imagemodels(scheme)
+        params = imagemodels.get_scheme_deduplication(scheme)
+        if params.get("threshold") is None:
+            raise InvalidInputError("Group the images of this scheme first")
+        if self.schemes.exists_label(scheme, self.EXCLUDED_LABEL):
+            raise InvalidInputError(
+                f"This scheme is already deduplicated: delete the label {self.EXCLUDED_LABEL} first"
+            )
+        index = self.data.index
+        by_dataset: dict[str, list[str]] = {}
+        for element_id in dict.fromkeys(str(i) for i in element_ids):
+            if element_id not in index.index:
+                continue
+            by_dataset.setdefault(str(index.loc[element_id, "dataset"]), []).append(element_id)
+        excluded = [i for ids in by_dataset.values() for i in ids]
+        if not excluded:
+            return []
+        self.schemes.add_label(self.EXCLUDED_LABEL, scheme, username)
+        for dataset, ids in by_dataset.items():
+            self.db_manager.projects_service.add_annotations(
+                dataset=dataset,
+                user_name=username,
+                project_slug=self.params.project_slug,
+                scheme=scheme,
+                elements=[
+                    {"element_id": i, "annotation": self.EXCLUDED_LABEL, "comment": ""} for i in ids
+                ],
+                selection="deduplication",
+            )
+        self.schemes.cache.content.pop(scheme, None)
+        self._state_cache = None
+        return sorted(excluded)
 
     def start_add_evalset_task(
         self,

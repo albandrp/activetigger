@@ -12,6 +12,7 @@ TaskNames = Literal[
     "extend_features",
     "compute_bert_embeddings",
     "compute_bertopic",
+    "compute_deduplication",
     "add_evalset",
     "compute_clip_imagexp",
     "compute_dfm",

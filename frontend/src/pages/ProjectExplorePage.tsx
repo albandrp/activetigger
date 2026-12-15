@@ -3,6 +3,7 @@ import Tab from 'react-bootstrap/Tab';
 import Tabs from 'react-bootstrap/Tabs';
 import { useParams } from 'react-router-dom';
 import { BertopicPage } from '../pages/BertopicPage';
+import { DeduplicationPage } from '../pages/DeduplicationPage';
 
 import { DataTabular } from '../components/DataTabular';
 import { ProjectPageLayout } from '../components/layout/ProjectPageLayout';
@@ -92,6 +93,25 @@ export const ProjectExplorePage: FC = () => {
                   <BertopicPage />
                 </Tab>
               )}
+              {project?.params.kind === 'image' &&
+                (project?.params.test || project?.params.valid) && (
+                  <Tab eventKey="deduplication" title="Deduplication" unmountOnExit={true}>
+                    <div className="explanations">
+                      Find near-duplicate images across the train set and the test/validation set(s)
+                      with{' '}
+                      <a
+                        href="https://github.com/facebookresearch/sscd-copy-detection"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        SSCD
+                      </a>{' '}
+                      (Self-Supervised Copy Detection, Meta AI), and exclude them from training and
+                      evaluation in the current scheme.
+                    </div>
+                    <DeduplicationPage />
+                  </Tab>
+                )}
             </Tabs>
           </div>
         </div>

@@ -19,6 +19,8 @@ from activetigger.app.dependencies import (
 from activetigger.datamodels import (
     MODEL_NAME_PATTERN,
     BertModelModel,
+    DeduplicationGroupsModel,
+    DeduplicationValidateModel,
     ElementPredictionModel,
     ImageModelModel,
     ModelInformationsModel,
@@ -646,6 +648,112 @@ def rename_image(
             f"INFO RENAME IMAGE MODEL: {former_name} -> {new_name}",
             project.name,
         )
+    except (HTTPException, APIError, OverflowError):
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/models/image/deduplication/compute", dependencies=[Depends(verified_user)])
+def compute_image_deduplication(
+    project: Annotated[Project, Depends(get_project)],
+    current_user: Annotated[UserInDBModel, Depends(verified_user)],
+    scheme: str | None = Query(None),
+    threshold: float | None = Query(None, ge=0.3, le=0.99),
+) -> str:
+    """
+    Scan an image project for near-duplicates between the train set and the
+    test/valid sets (SSCD similarity matrix, computed once for the project).
+    With a scheme and a threshold, the scheme is grouped at that threshold
+    once the scan is done.
+    """
+    test_rights(ProjectAction.UPDATE, current_user.username, project.name)
+    if project.imagemodels is None:
+        raise HTTPException(
+            status_code=400, detail="Deduplication is only supported for image projects"
+        )
+    if not (project.params.test or project.params.valid):
+        raise HTTPException(status_code=400, detail="Deduplication needs a test or validation set")
+    try:
+        if scheme is not None and threshold is not None:
+            project.set_deduplication_threshold(scheme, round(threshold, 2), require_scan=False)
+        task_id = project.imagemodels.start_compute_deduplication(user=current_user.username)
+        get_orchestrator().log_action(
+            current_user.username, "COMPUTE IMAGE DEDUPLICATION", project.name
+        )
+        return task_id
+    except (HTTPException, APIError, OverflowError):
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/models/image/deduplication", dependencies=[Depends(verified_user)])
+def get_image_deduplication(
+    project: Annotated[Project, Depends(get_project)],
+    current_user: Annotated[UserInDBModel, Depends(verified_user)],
+    scheme: str = Query(...),
+) -> DeduplicationGroupsModel:
+    """
+    Deduplication of a scheme: threshold, done or not, excluded images and the
+    groups of near-duplicate images at the scheme threshold.
+    """
+    try:
+        return project.get_deduplication(scheme)
+    except (HTTPException, APIError, OverflowError):
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/models/image/deduplication/threshold", dependencies=[Depends(verified_user)])
+def set_image_deduplication_threshold(
+    project: Annotated[Project, Depends(get_project)],
+    current_user: Annotated[UserInDBModel, Depends(verified_user)],
+    scheme: str = Query(...),
+    threshold: float = Query(..., ge=0.3, le=0.99),
+) -> None:
+    """
+    Group the images of a scheme at a similarity threshold (instant, from
+    the stored scan). Refused once the scheme is deduplicated.
+    """
+    test_rights(ProjectAction.UPDATE, current_user.username, project.name)
+    try:
+        project.set_deduplication_threshold(scheme, round(threshold, 2))
+        get_orchestrator().log_action(
+            current_user.username,
+            f"GROUP IMAGE DUPLICATES at {threshold:.2f} for scheme {scheme}",
+            project.name,
+        )
+    except (HTTPException, APIError, OverflowError):
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/models/image/deduplication/validate", dependencies=[Depends(verified_user)])
+def validate_image_deduplication(
+    project: Annotated[Project, Depends(get_project)],
+    current_user: Annotated[UserInDBModel, Depends(verified_user)],
+    exclusion: DeduplicationValidateModel,
+    scheme: str = Query(...),
+) -> list[str]:
+    """
+    Validate the deduplication of a scheme (one-shot): create the label
+    exclude_for_deduplication and annotate the images with it. Returns the
+    excluded ids.
+    """
+    test_rights(ProjectAction.UPDATE, current_user.username, project.name)
+    try:
+        excluded = project.validate_deduplication(
+            scheme, exclusion.element_ids, current_user.username
+        )
+        get_orchestrator().log_action(
+            current_user.username,
+            f"VALIDATE IMAGE DEDUPLICATION ({len(excluded)} excluded) for scheme {scheme}",
+            project.name,
+        )
+        return excluded
     except (HTTPException, APIError, OverflowError):
         raise
     except Exception as e:

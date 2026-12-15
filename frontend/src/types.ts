@@ -100,6 +100,11 @@ export type ModelInformationsModel = components['schemas']['ModelInformationsMod
 export type ModelScoresModel = components['schemas']['ModelScoresModel'];
 
 export type ComputeBertopicModel = components['schemas']['ComputeBertopicModel'];
+export type DeduplicationGroupsModel = components['schemas']['DeduplicationGroupsModel'];
+export type DeduplicationGroupModel = components['schemas']['DeduplicationGroupModel'];
+export type DeduplicationMemberModel = components['schemas']['DeduplicationMemberModel'];
+// label of the images excluded by the deduplication (same as the API)
+export const DEDUPLICATION_LABEL = 'exclude_for_deduplication';
 
 export type ModelDescriptionModel = components['schemas']['ModelDescriptionModel'];
 

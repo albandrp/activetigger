@@ -4,7 +4,7 @@ import Select from 'react-select';
 import { useTrainQuickModel } from '../../core/api';
 import { useNotifications } from '../../core/notifications';
 import { getRandomName, pickDefaultQuickModelFeature } from '../../core/utils';
-import { QuickModelInModel } from '../../types';
+import { DEDUPLICATION_LABEL, QuickModelInModel } from '../../types';
 import { ButtonNewFeature } from '../ButtonNewFeature';
 
 interface QuickModelFormProps {
@@ -55,6 +55,8 @@ export const QuickModelForm: FC<QuickModelFormProps> = ({
     test_size: 0.2,
     dichotomize: kindScheme == 'multilabel' ? availableLabels[0] : undefined,
     features: defaultFeatures,
+    // images excluded by the deduplication are ignored by default
+    exclude_labels: availableLabels.includes(DEDUPLICATION_LABEL) ? [DEDUPLICATION_LABEL] : [],
   });
 
   // create form
@@ -247,9 +249,10 @@ export const QuickModelForm: FC<QuickModelFormProps> = ({
         <Controller
           name="exclude_labels"
           control={control}
-          render={({ field: { onChange } }) => (
+          render={({ field: { onChange, value } }) => (
             <Select
               options={existingLabels}
+              value={existingLabels.filter((o) => (value || []).includes(o.label))}
               isMulti
               onChange={(selectedOptions) => {
                 onChange(selectedOptions ? selectedOptions.map((option) => option.label) : []);
